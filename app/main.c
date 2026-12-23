@@ -1,0 +1,138 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * RotoVerse: overdrive + Leslie + reverb + equalizer for the M-VAVE Galaxia.
+ *
+ * Stage 1 (this file): controls, bypass, Leslie state machine, LEDs and the output level.
+ * The effects are not ported yet: the audio passes through, and the Leslie state is only
+ * reported on the console (the chain is stage 2).
+ *
+ * Knobs (names from the owner's mapping):
+ *   K1 overdrive gain          K2 preset selector (9 positions)   K3 master output
+ *   K4 reverb send             K5 bass                            K6 treble
+ * Footswitches:
+ *   ON/OFF  (left)   bypass the whole pedal; the input is copied to the output
+ *   HOLD    (right)  tap: slow <-> fast; hold 2 s: Leslie stop; a tap from stop goes to slow
+ * LEDs:
+ *   red on   = effects on (ON)
+ *   green on = Leslie fast; off = slow; 2 quick blinks and a 1 s pause = stop
+ *
+ * Built on GalaxiaSDK (MPL-2.0, Hugelton / David Hilowitz): see sdk/ and CREDITS.md. */
+#define GX_USB_PRODUCT "RotoVerse"
+#include "gx_runtime.c"
+
+/* ---- control map ---- */
+#define RV_K1 GX_KNOB_LEFT_TOP            /* overdrive gain */
+#define RV_K2 GX_KNOB_SELECTOR            /* preset */
+#define RV_K3 GX_KNOB_RIGHT_TOP           /* master out */
+#define RV_K4 GX_KNOB_LEFT_BOTTOM         /* reverb send */
+#define RV_K5 GX_KNOB_MIDDLE_BOTTOM       /* bass */
+#define RV_K6 GX_KNOB_RIGHT_BOTTOM        /* treble */
+#define RV_SW_ONOFF GX_SW_LEFT
+#define RV_SW_HOLD  GX_SW_RIGHT
+
+#define RV_HOLD_MS 2000u                  /* hold time for Leslie stop */
+#define RV_BLINK_PERIOD_MS 1400u          /* stop pattern: 2 blinks, then 1 s pause */
+
+enum { LESLIE_SLOW, LESLIE_FAST, LESLIE_STOP };
+
+static volatile uint32_t rv_on = 1u;      /* ON/OFF: 1 = effects on */
+static volatile uint32_t rv_leslie = LESLIE_SLOW;
+static volatile uint32_t rv_master = 1024u;   /* Q10 gain from K3: 1024 = unity */
+static volatile uint32_t rv_preset;           /* 0..8, from K2 */
+
+/* ---- audio: stage 1 is a bypass with the master gain ---- */
+static void app_audio(const int32_t *in, int32_t *out, uint32_t frames)
+{
+    uint32_t i, g = rv_master, mono = gx_mono_input();
+    if (!rv_on) {                              /* bypass: the input goes straight out */
+        for (i = 0; i < frames; i++) {
+            int32_t l = in[2 * i], r = mono ? l : in[2 * i + 1];
+            out[2 * i] = l;
+            out[2 * i + 1] = r;
+        }
+        return;
+    }
+    for (i = 0; i < frames; i++) {
+        int32_t l = in[2 * i], r = mono ? l : in[2 * i + 1];
+        out[2 * i] = (int32_t)(((int64_t)l * g) >> 10);
+        out[2 * i + 1] = (int32_t)(((int64_t)r * g) >> 10);
+    }
+}
+
+/* ---- controls ---- */
+static void rv_read_knobs(void)
+{
+    uint32_t k3 = gx_in.knob[RV_K3];
+    rv_preset = gx_selector_position(gx_in.knob[RV_K2], rv_preset);   /* 0..8, with hysteresis */
+    /* K3: 0..1023 maps to 0..2 (Q10): 1024 = unity; full scale is +6 dB */
+    rv_master = k3 >= 1020u ? 2048u : (k3 * 2048u) / 1023u;
+}
+
+static void rv_leds(uint32_t now_ms)
+{
+    int green;
+    if (!rv_on) {
+        gx_led(0, 0);                          /* bypass: both off */
+        return;
+    }
+    if (rv_leslie == LESLIE_FAST) green = 1;
+    else if (rv_leslie == LESLIE_SLOW) green = 0;
+    else {
+        /* stop: 2 quick blinks (120 ms on / 120 ms off) then a 1 s pause */
+        uint32_t t = now_ms % RV_BLINK_PERIOD_MS;
+        green = (t < 120u) || (t >= 240u && t < 360u);
+    }
+    gx_led(1, green);
+}
+
+static void app_init(void)
+{
+    rv_read_knobs();
+    rv_leds(0);
+}
+
+static void app_poll(uint32_t now_ms)
+{
+    static uint32_t prev_sw, hold_t;
+    static uint32_t hold_down, hold_stopped;
+    uint32_t sw = gx_in.switches;
+    uint32_t pressed = sw & ~prev_sw;          /* rising edges: footswitch went down */
+    uint32_t released = prev_sw & ~sw;
+
+    rv_read_knobs();
+
+    if (pressed & RV_SW_ONOFF) rv_on ^= 1u;   /* ON/OFF toggles bypass */
+
+    if (pressed & RV_SW_HOLD) {                /* HOLD: remember when it went down */
+        hold_down = 1u;
+        hold_t = now_ms;
+        hold_stopped = 0u;
+    }
+    if (hold_down && !hold_stopped && (sw & RV_SW_HOLD) && now_ms - hold_t >= RV_HOLD_MS) {
+        rv_leslie = LESLIE_STOP;               /* held 2 s: stop */
+        hold_stopped = 1u;
+    }
+    if (released & RV_SW_HOLD) {
+        hold_down = 0u;
+        if (!hold_stopped) {                   /* a tap, not a hold */
+            if (rv_leslie == LESLIE_STOP) rv_leslie = LESLIE_SLOW;   /* tap from stop: slow */
+            else rv_leslie = rv_leslie == LESLIE_FAST ? LESLIE_SLOW : LESLIE_FAST;
+        }
+    }
+    prev_sw = sw;
+
+    rv_leds(now_ms);
+}
+
+static int app_command(const char *line, uint32_t n)
+{
+    (void)line; (void)n;
+    return 0;
+}
+
+static void app_status(void)
+{
+    gx_putd("on=", rv_on);
+    gx_putd("leslie=", rv_leslie);
+    gx_putd("preset=", rv_preset);
+    gx_putd("master_q10=", rv_master);
+}
