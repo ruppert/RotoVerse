@@ -16,7 +16,7 @@ cp -R "$ROOT/sdk" "$T"
 rm -rf "$T/build" "$T/.git"
 mkdir -p "$T/examples/rotoverse"
 cp "$ROOT/app/"*.c "$T/examples/rotoverse/"
-[ -f "$ROOT/app/"*.h ] 2>/dev/null && cp "$ROOT/app/"*.h "$T/examples/rotoverse/" || true
+cp "$ROOT/app/"*.h "$T/examples/rotoverse/" 2>/dev/null || true
 
 # The packer's constants: uboot.boot and cfg_tool.bin from the JieLi SDK (the SDK checks their hashes)
 mkdir -p "$T/build/sdk"

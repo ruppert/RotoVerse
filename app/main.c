@@ -1,9 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * RotoVerse: overdrive + Leslie + reverb + equalizer for the M-VAVE Galaxia.
  *
- * Stage 1 (this file): controls, bypass, Leslie state machine, LEDs and the output level.
- * The effects are not ported yet: the audio passes through, and the Leslie state is only
- * reported on the console (the chain is stage 2).
+ * Stage 2 so far: controls, bypass, Leslie state machine, LEDs, output level and the equalizer.
+ * Not ported yet: overdrive, the Leslie (the state is kept, no audio effect yet) and reverb.
  *
  * Knobs (names from the owner's mapping):
  *   K1 overdrive gain          K2 preset selector (9 positions)   K3 master output
@@ -18,6 +17,7 @@
  * Built on GalaxiaSDK (MPL-2.0, Hugelton / David Hilowitz): see sdk/ and CREDITS.md. */
 #define GX_USB_PRODUCT "RotoVerse"
 #include "gx_runtime.c"
+#include "eng_eq.h"                       /* the equaliser, from OrganVave (GPL-3.0-only) */
 
 /* ---- control map ---- */
 #define RV_K1 GX_KNOB_LEFT_TOP            /* overdrive gain */
@@ -39,11 +39,19 @@ static volatile uint32_t rv_leslie = LESLIE_SLOW;
 static volatile uint32_t rv_master = 1024u;   /* Q10 gain from K3: 1024 = unity */
 static volatile uint32_t rv_preset;           /* 0..8, from K2 */
 
-/* ---- audio: stage 1 is a bypass with the master gain ---- */
+/* the equaliser (eq_t, OrganVave's engine): K5 bass (LOW shelf, 120 Hz), K6 treble (HIGH shelf, 4 kHz), -12..+12 dB */
+static eq_t rv_eq;
+static volatile uint8_t rv_eq_on;
+#define RV_FRAMES_MAX 128u
+static int32_t rv_el[RV_FRAMES_MAX], rv_er[RV_FRAMES_MAX];
+
+/* ---- audio: the bypass, then the chain. Stage 2 so far: the equaliser, then the master ----
+ * OrganVave's engines work in Q15 (1.0 = 32768, clamps near +-300000); the Galaxia's samples are 24-bit in an int32
+ * (1.0 = 2^23), so the chain takes them >> 8 and returns them << 8. */
 static void app_audio(const int32_t *in, int32_t *out, uint32_t frames)
 {
     uint32_t i, g = rv_master, mono = gx_mono_input();
-    if (!rv_on) {                              /* bypass: the input goes straight out */
+    if (!rv_on || frames > RV_FRAMES_MAX) {    /* bypass: the input goes straight out */
         for (i = 0; i < frames; i++) {
             int32_t l = in[2 * i], r = mono ? l : in[2 * i + 1];
             out[2 * i] = l;
@@ -52,19 +60,38 @@ static void app_audio(const int32_t *in, int32_t *out, uint32_t frames)
         return;
     }
     for (i = 0; i < frames; i++) {
-        int32_t l = in[2 * i], r = mono ? l : in[2 * i + 1];
+        rv_el[i] = in[2 * i] >> 8;
+        rv_er[i] = (mono ? in[2 * i] : in[2 * i + 1]) >> 8;
+    }
+    if (rv_eq_on)
+        eq_block(&rv_eq, rv_el, rv_er, frames);
+    for (i = 0; i < frames; i++) {
+        int32_t l = rv_el[i] * 256, r = rv_er[i] * 256;      /* back to 24 bits */
+        l = l > 8388607 ? 8388607 : l < -8388608 ? -8388608 : l;
+        r = r > 8388607 ? 8388607 : r < -8388608 ? -8388608 : r;
         out[2 * i] = (int32_t)(((int64_t)l * g) >> 10);
         out[2 * i + 1] = (int32_t)(((int64_t)r * g) >> 10);
     }
 }
 
 /* ---- controls ---- */
+/* a knob at 0..1023 as -12..+12 dB around its centre (512 = 0 dB), in the equaliser's patch byte */
+static uint32_t rv_knob_db_byte(uint32_t k)
+{
+    int32_t db = ((int32_t)k - 512) * 12 / 512;
+    db = db < -12 ? -12 : db > 12 ? 12 : db;
+    return eq_byte(db);
+}
+
 static void rv_read_knobs(void)
 {
     uint32_t k3 = gx_in.knob[RV_K3];
+    uint32_t low = rv_knob_db_byte(gx_in.knob[RV_K5]), high = rv_knob_db_byte(gx_in.knob[RV_K6]);
     rv_preset = gx_selector_position(gx_in.knob[RV_K2], rv_preset);   /* 0..8, with hysteresis */
     /* K3: 0..1023 maps to 0..2 (Q10): 1024 = unity; full scale is +6 dB */
     rv_master = k3 >= 1020u ? 2048u : (k3 * 2048u) / 1023u;
+    eq_set(&rv_eq, low, 0u, 0u, high);           /* mid band flat for now */
+    rv_eq_on = low != 0u || high != 0u;
 }
 
 static void rv_leds(uint32_t now_ms)
@@ -86,6 +113,7 @@ static void rv_leds(uint32_t now_ms)
 
 static void app_init(void)
 {
+    eq_init(&rv_eq);
     rv_read_knobs();
     rv_leds(0);
 }
@@ -135,4 +163,5 @@ static void app_status(void)
     gx_putd("leslie=", rv_leslie);
     gx_putd("preset=", rv_preset);
     gx_putd("master_q10=", rv_master);
+    gx_putd("eq_on=", rv_eq_on);
 }

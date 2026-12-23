@@ -3,8 +3,9 @@
 Firmware for the M-VAVE Galaxia: overdrive, Leslie (rotary speaker), reverb and equalizer, in that chain, with nine presets.
 The effects are ported from [OrganVave](https://github.com/ruppert/organvave).
 
-**Status:** stage 1 only. The controls, the bypass, the Leslie slow / fast / stop state, the LEDs and the output level work
-in the build; the effects are not ported yet, so the audio passes through. Not tested on hardware yet.
+**Status:** stage 2 in progress. Done in the build: the controls, the bypass, the Leslie slow / fast / stop state, the LEDs,
+the output level, and the equalizer (K5 bass, K6 treble; the equalizer is checked on the host with `tests/eq_host.c`).
+Still to port from OrganVave: overdrive (K1), Leslie (the audio effect), reverb (K4). Not tested on hardware yet.
 
 ## Controls
 
@@ -14,8 +15,8 @@ in the build; the effects are not ported yet, so the audio passes through. Not t
 | K2 (selector, 9 positions) | preset |
 | K3 (upper right) | master output |
 | K4 (lower left) | reverb send |
-| K5 (lower middle) | bass |
-| K6 (lower right) | treble |
+| K5 (lower middle) | bass (equalizer, -12..+12 dB) |
+| K6 (lower right) | treble (equalizer, -12..+12 dB) |
 | ON/OFF (left footswitch) | bypass of the whole pedal |
 | HOLD (right footswitch) | tap: slow / fast; hold 2 s: Leslie stop; a tap from stop goes to slow |
 
