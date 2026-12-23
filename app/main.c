@@ -40,7 +40,39 @@ enum { LESLIE_SLOW, LESLIE_FAST, LESLIE_STOP };
 static volatile uint32_t rv_on = 1u;      /* ON/OFF: 1 = effects on */
 static volatile uint32_t rv_leslie = LESLIE_SLOW;
 static volatile uint32_t rv_master = 1024u;   /* Q10 gain from K3: 1024 = unity */
-static volatile uint32_t rv_preset;           /* 0..8, from K2 */
+static volatile uint32_t rv_preset = 0xFFu;   /* 0..8, from K2 (0xFF until the first read) */
+
+/* ---- presets: every setting of every effect, the knobs included (K1, K3 .. K6, in their 0..1023), and ON/OFF and the Leslie's
+ * state. A preset change loads all of them; a knob changes its value only when it is moved: until the knob's position passes
+ * the loaded value (pickup), the preset's value holds, so a change of preset does not jump the sound. The factory presets are
+ * placeholders for the owner to edit (the editor and the flash storage come next). */
+typedef struct {
+    uint8_t on;                                   /* 1: effects on */
+    uint8_t leslie;                               /* LESLIE_SLOW, LESLIE_FAST or LESLIE_STOP */
+    uint16_t k[5];                                /* K1 overdrive gain, K3 master, K4 reverb send, K5 bass, K6 treble (slot order) */
+    uint8_t rsize, rtone;                         /* the reverb's SIZE and TONE, 0 .. 127 */
+    uint16_t horn_slow, horn_fast, drum_slow, drum_fast;   /* the Leslie's speeds, milli-hertz */
+} rv_preset_t;
+enum { RV_SLOT_K1, RV_SLOT_K3, RV_SLOT_K4, RV_SLOT_K5, RV_SLOT_K6, RV_SLOTS };
+static const uint8_t RV_SLOT_GX[RV_SLOTS] = {RV_K1, RV_K3, RV_K4, RV_K5, RV_K6};
+#define RV_PICKUP 12u                             /* a knob within this of a loaded value takes over again */
+#define RV_NPRESET 9u
+static const rv_preset_t rv_factory[RV_NPRESET] = {
+    /* on  leslie        K1   K3   K4   K5   K6   size tone   horn  horn  drum  drum */
+    {1, LESLIE_SLOW, {   0, 700, 300, 512, 512}, 90, 67, 672, 6500, 600, 5955},
+    {1, LESLIE_FAST, { 300, 700, 400, 512, 600}, 90, 67, 672, 6500, 600, 5955},
+    {1, LESLIE_SLOW, { 600, 700, 200, 600, 512}, 60, 40, 672, 6500, 600, 5955},
+    {1, LESLIE_FAST, {   0, 700, 600, 512, 512}, 120, 80, 672, 6500, 600, 5955},
+    {1, LESLIE_STOP, { 500, 700, 200, 512, 400}, 80, 60, 672, 6500, 600, 5955},
+    {1, LESLIE_SLOW, { 900, 600, 100, 700, 700}, 70, 50, 672, 6500, 600, 5955},
+    {1, LESLIE_FAST, { 200, 800, 500, 400, 600}, 100, 90, 672, 6500, 600, 5955},
+    {0, LESLIE_SLOW, { 512, 700, 350, 512, 512}, 90, 67, 672, 6500, 600, 5955},
+    {1, LESLIE_SLOW, { 400, 700, 350, 512, 512}, 127, 127, 672, 6500, 600, 5955},
+};
+static rv_preset_t rv_pr[RV_NPRESET];        /* the presets in RAM */
+static uint16_t rv_spd[4];                    /* the current preset's Leslie speeds: horn slow, horn fast, drum slow, drum fast */
+static uint32_t rv_kv[RV_SLOTS];              /* the knobs' values in use, 0..1023 */
+static uint8_t rv_kpick[RV_SLOTS];            /* 1: a loaded value holds until its knob passes it */
 
 /* the overdrive (rvd_t per channel: OrganVave's TUBE DRIVE in float): K1 gain, 0.1 .. 10.0; 0 is the bypass */
 static rvd_t rv_drl, rv_drr;
@@ -210,18 +242,55 @@ static int32_t rv_knob_db(uint32_t k)
     return db < -12 ? -12 : db > 12 ? 12 : db;
 }
 
+/* a knob's value in use: it follows the knob, except that a value loaded by a preset holds until the knob passes it */
+static uint32_t rv_slot(uint32_t s)
+{
+    uint32_t raw = rv_knob(RV_SLOT_GX[s]);
+    uint32_t d = raw > rv_kv[s] ? raw - rv_kv[s] : rv_kv[s] - raw;
+    if (rv_kpick[s]) {
+        if (d <= RV_PICKUP)
+            rv_kpick[s] = 0u;
+        return rv_kv[s];
+    }
+    rv_kv[s] = raw;
+    return raw;
+}
+
+/* a preset is loaded: all its settings; every knob holds its value until it is moved past it */
+static void rv_load(uint32_t p)
+{
+    const rv_preset_t *q = &rv_pr[p];
+    uint32_t s;
+    rv_preset = p;
+    rv_on = q->on;
+    rv_leslie = q->leslie;
+    for (s = 0; s < RV_SLOTS; s++) {
+        rv_kv[s] = q->k[s];
+        rv_kpick[s] = 1u;
+    }
+    rv_spd[0] = q->horn_slow;
+    rv_spd[1] = q->horn_fast;
+    rv_spd[2] = q->drum_slow;
+    rv_spd[3] = q->drum_fast;
+    rvr_params(&rv_rvb, q->rsize, q->rtone);
+    rv_applied = 99u;
+}
+
 static void rv_read_knobs(void)
 {
-    uint32_t k3 = rv_knob(RV_K3);
+    uint32_t k1 = rv_slot(RV_SLOT_K1), k3 = rv_slot(RV_SLOT_K3), k4 = rv_slot(RV_SLOT_K4);
+    uint32_t k5 = rv_slot(RV_SLOT_K5), k6 = rv_slot(RV_SLOT_K6);
+    uint32_t p = gx_selector_position(gx_in.knob[RV_K2], rv_preset == 0xFFu ? 0u : rv_preset);   /* 0..8, with hysteresis */
     /* K1: 0 is the drive's bypass; 1..100 is the gain in tenths (0.1 .. 10.0) */
-    uint32_t gain = rv_knob(RV_K1) * 100u / 1023u;
+    uint32_t gain = k1 * 100u / 1023u;
     rv_gain_req = gain > 100u ? 100u : gain;
-    rv_send_req = rv_knob(RV_K4);
-    rv_lo_req = rv_knob_db(rv_knob(RV_K5));
-    rv_hi_req = rv_knob_db(rv_knob(RV_K6));
-    rv_preset = gx_selector_position(gx_in.knob[RV_K2], rv_preset);   /* 0..8, with hysteresis */
+    rv_send_req = k4;
+    rv_lo_req = rv_knob_db(k5);
+    rv_hi_req = rv_knob_db(k6);
     /* K3: 0..1023 maps to 0..2 (Q10): 1024 = unity; full scale is +6 dB */
     rv_master = k3 >= 1020u ? 2048u : (k3 * 2048u) / 1023u;
+    if (rv_preset == 0xFFu || p != rv_preset)
+        rv_load(p);                               /* the K2 position: its preset's settings */
 }
 
 static void rv_leds(uint32_t now_ms)
@@ -255,11 +324,11 @@ static void rv_leslie_apply(void)
     if (rv_leslie == LESLIE_FAST) {
         rv_rot.k_hd = rot_k(3000000u);
         rv_rot.k_dd = rot_k(1371000u);
-        rot_target(&rv_rot, rot_inc(6500u), rot_inc(5955u));
+        rot_target(&rv_rot, rot_inc(rv_spd[1]), rot_inc(rv_spd[3]));
     } else if (rv_leslie == LESLIE_SLOW) {
         rv_rot.k_hd = rot_k(3000000u);
         rv_rot.k_dd = rot_k(1371000u);
-        rot_target(&rv_rot, rot_inc(672u), rot_inc(600u));
+        rot_target(&rv_rot, rot_inc(rv_spd[0]), rot_inc(rv_spd[2]));
     } else {
         rv_rot.k_hd = rot_k(RV_STOP_US);
         rv_rot.k_dd = rot_k(RV_STOP_US);
@@ -273,6 +342,11 @@ static void app_init(void)
     rvd_init(&rv_drr);
     rve_init(&rv_eq);
     rvr_init(&rv_rvb);
+    {
+        uint32_t p;
+        for (p = 0; p < RV_NPRESET; p++)
+            rv_pr[p] = rv_factory[p];
+    }
     rv_send_cur = 0xFFFFFFFFu;
     rv_gain_cur = 0u;
     rv_lo_cur = rv_hi_cur = 0;

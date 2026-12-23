@@ -7,7 +7,9 @@ The effects are ported from [OrganVave](https://github.com/ruppert/organvave).
 the Leslie (slow, fast and stop from HOLD; `tests/rot_host.c`), the reverb (K4 send: OrganVave's ROOM in float, `app/rv_reverb.h`;
 `tests/reverb_host.c`), the equalizer (K5 bass, K6 treble; `tests/eq_host.c`), the LEDs and the output level. The overdrive and the
 equalizer run in float (`app/rv_dsp.h`, compared with OrganVave's integers in `tests/noise_host.c`): the integer versions made noise on
-a pedal input. Still to do: the nine presets, the web editor. Not tested on hardware yet.
+a pedal input. The nine presets (K2) are in RAM with placeholder values in `app/main.c` (`rv_factory`): each holds every setting, the knobs
+included, and ON/OFF and the Leslie's state. A knob keeps a loaded value until it is moved past it (pickup). Still to do: saving the
+presets in flash, the web editor. Not tested on hardware yet.
 
 ## Controls
 

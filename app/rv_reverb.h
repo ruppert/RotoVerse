@@ -24,10 +24,6 @@ static const uint16_t RVR_AP_R[RVR_NAP] = {579, 464};
 #define RVR_SUM_AL (556u + 441u)
 #define RVR_SUM_AR (579u + 464u)
 
-/* OrganVave's SIZE 90 of 127 (fx.c: feedback = (25000 + SIZE * 50) / 32768) and TONE 67 (damping = (127 - TONE) * 200 / 32768,
- * the one-pole's coefficient). Fixed here until the presets carry them */
-#define RVR_FEED ((25000.0f + 90.0f * 50.0f) / 32768.0f)
-#define RVR_DAMP ((127.0f - 67.0f) * 200.0f / 32768.0f)
 #define RVR_IN (2580.0f / 32768.0f)            /* the input's gain at full send: OrganVave's ROOM input (2580, Q15) */
 
 typedef struct {
@@ -37,6 +33,7 @@ typedef struct {
     uint16_t il[RVR_NCOMB], ir[RVR_NCOMB];     /* the combs' write indices */
     uint16_t ial[RVR_NAP], iar[RVR_NAP];       /* the allpasses' */
     float in;                                  /* the input gain (send x RVR_IN) */
+    float feed, damp;                          /* the combs' feedback and the damping coefficient (from SIZE and TONE) */
 } rvr_t;
 
 /* a denormal (or any value under 1e-20) stops at zero: the tail's end is exact silence, not an endless tiny decay */
@@ -60,10 +57,20 @@ static void rvr_clear(rvr_t *r)
         r->ial[i] = r->iar[i] = 0u;
 }
 
+/* SIZE and TONE, 0 .. 127, as OrganVave's fx.c: the feedback (25000 + SIZE * 50) / 32768, the damping (127 - TONE) * 200 / 32768 */
+static void rvr_params(rvr_t *r, uint32_t size, uint32_t tone)
+{
+    size = size > 127u ? 127u : size;
+    tone = tone > 127u ? 127u : tone;
+    r->feed = (25000.0f + (float)size * 50.0f) / 32768.0f;
+    r->damp = (127.0f - (float)tone) * 200.0f / 32768.0f;
+}
+
 static void rvr_init(rvr_t *r)
 {
     rvr_clear(r);
     r->in = RVR_IN;
+    rvr_params(r, 90u, 67u);
 }
 
 /* the send, 0 .. 1 */
@@ -78,7 +85,7 @@ static inline void rvr_send(rvr_t *r, float send)
 static inline void rvr_sample(rvr_t *r, float x, float *wl, float *wr)
 {
     const float in = x * r->in;
-    const float fb = RVR_FEED, dp = RVR_DAMP;
+    const float fb = r->feed, dp = r->damp;
     float a = 0.0f, b = 0.0f, *cl = r->cl, *cr = r->cr, *al = r->al, *ar = r->ar;
     uint32_t k;
     for (k = 0; k < RVR_NCOMB; k++) {
