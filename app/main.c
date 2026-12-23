@@ -62,6 +62,7 @@ static uint32_t rv_applied = 99u;
 #define RV_QUIET_PEAK 8
 #define RV_IDLE_SAMPLES (1500u * 32u)
 static uint32_t rv_quiet;
+static int32_t rv_dcx, rv_dcy, rv_dce;      /* the Leslie input's DC blocker: the last input and output, and the rounding remainder */
 
 /* ---- audio: the bypass, then the chain: overdrive, equaliser, master ----
  * OrganVave's engines work in Q15 (1.0 = 32768) and the drive takes Q13 in; the Galaxia's samples are 24-bit in an int32
@@ -97,6 +98,13 @@ static void app_audio(const int32_t *in, int32_t *out, uint32_t frames)
         int32_t pk = 0;
         for (i = 0; i < frames; i++) {
             int32_t m = (rv_el[i] + rv_er[i]) >> 1;
+            m = m > 32767 ? 32767 : m < -32768 ? -32768 : m;
+            /* a DC blocker (10 Hz, the drive's): the converter's offset, put through the turning horn, is heard at the rotor's
+             * speed as a tone, so it goes before the Leslie */
+            m = dr_dcb(m, rv_dcx, rv_dcy, 32768 - DR_DCB, &rv_dce);
+            rv_dcx = (rv_el[i] + rv_er[i]) >> 1;
+            rv_dcx = rv_dcx > 32767 ? 32767 : rv_dcx < -32768 ? -32768 : rv_dcx;
+            rv_dcy = m;
             rv_mono[i] = m > 32767 ? 32767 : m < -32768 ? -32768 : m;
             if (rv_mono[i] > pk)
                 pk = rv_mono[i];
