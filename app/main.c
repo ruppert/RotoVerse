@@ -1,9 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * RotoVerse: overdrive + Leslie + reverb + equalizer for the M-VAVE Galaxia.
  *
- * Stage 2 so far: controls, bypass, overdrive, Leslie (slow, fast, stop), equalizer, LEDs and output level.
+ * Stage 2: controls, bypass, overdrive, Leslie (slow, fast, stop), reverb (K4 send), equalizer, LEDs and output level.
  * The overdrive and the equalizer run in float (rv_dsp.h): the integer originals made a digital noise on a pedal input.
- * Not ported yet: reverb (K4).
  *
  * Knobs (names from the owner's mapping):
  *   K1 overdrive gain          K2 preset selector (9 positions)   K3 master output
@@ -19,6 +18,7 @@
 #define GX_USB_PRODUCT "Galaxia"
 #include "gx_runtime.c"
 #include "rv_dsp.h"                       /* the overdrive and the equaliser, OrganVave's in float (see the file) */
+#include "rv_reverb.h"                    /* the reverb, OrganVave's ROOM in float (see the file) */
 #define ROT_RAM                           /* the main displacement table in SRAM (rot_load_tables) */
 #include "eng_rotary.h"                   /* the Leslie, from OrganVave (GPL-3.0-only) */
 
@@ -46,10 +46,14 @@ static volatile uint32_t rv_preset;           /* 0..8, from K2 */
 static rvd_t rv_drl, rv_drr;
 /* the equaliser (rve_t: OrganVave's shelves in float): K5 bass (120 Hz), K6 treble (4 kHz), -12..+12 dB */
 static rve_t rv_eq;
+/* the reverb (rvr_t: OrganVave's ROOM in float): K4 is its send, 0 .. 1023 */
+static rvr_t rv_rvb;
 /* the knobs' settings, written by app_poll and taken by app_audio at the start of a block (so a block never runs on
  * half-written coefficients) */
 static volatile uint32_t rv_gain_req;          /* 0..100 */
 static volatile int32_t rv_lo_req, rv_hi_req;  /* -12..+12 dB */
+static volatile uint32_t rv_send_req;          /* K4, 0..1023 */
+static uint32_t rv_send_cur = 0xFFFFFFFFu;
 static uint32_t rv_gain_cur;
 static int32_t rv_lo_cur, rv_hi_cur;
 #define RV_FRAMES_MAX 128u
@@ -90,6 +94,10 @@ static void app_audio(const int32_t *in, int32_t *out, uint32_t frames)
                 rvd_gain(&rv_drl, gq);
                 rvd_gain(&rv_drr, gq);
             }
+        }
+        if (rv_send_req != rv_send_cur) {
+            rv_send_cur = rv_send_req;
+            rvr_send(&rv_rvb, (float)rv_send_cur * (1.0f / 1023.0f));
         }
         if (lq != rv_lo_cur || hq != rv_hi_cur) {
             rv_lo_cur = lq;
@@ -148,10 +156,24 @@ static void app_audio(const int32_t *in, int32_t *out, uint32_t frames)
 #else
     for (i = 0; i < frames; i++) { rv_ol[i] = rv_mono[i]; rv_or[i] = rv_mono[i]; }   /* test build: the Leslie off */
 #endif
+    /* the reverb: its input is the mono sum of the Leslie's outputs; its wet left and right are added to the dry, as OrganVave's
+     * mix does (the send is the input's gain) */
+#ifndef RV_NO_REVERB
+    for (i = 0; i < frames; i++) {
+        float wl, wr;
+        int32_t l, r;
+        rvr_sample(&rv_rvb, (float)(rv_ol[i] + rv_or[i]) * 0.5f, &wl, &wr);
+        l = rv_ol[i] + (int32_t)(wl >= 0.0f ? wl + 0.5f : wl - 0.5f);
+        r = rv_or[i] + (int32_t)(wr >= 0.0f ? wr + 0.5f : wr - 0.5f);
+        rv_el[i] = l > 131071 ? 131071 : l < -131072 ? -131072 : l;
+        rv_er[i] = r > 131071 ? 131071 : r < -131072 ? -131072 : r;
+    }
+#else
     for (i = 0; i < frames; i++) {
         rv_el[i] = rv_ol[i];
         rv_er[i] = rv_or[i];
     }
+#endif
 #ifndef RV_NO_EQ
     if (rv_eq.on)
         rve_block(&rv_eq, rv_el, rv_er, frames);
@@ -194,6 +216,7 @@ static void rv_read_knobs(void)
     /* K1: 0 is the drive's bypass; 1..100 is the gain in tenths (0.1 .. 10.0) */
     uint32_t gain = rv_knob(RV_K1) * 100u / 1023u;
     rv_gain_req = gain > 100u ? 100u : gain;
+    rv_send_req = rv_knob(RV_K4);
     rv_lo_req = rv_knob_db(rv_knob(RV_K5));
     rv_hi_req = rv_knob_db(rv_knob(RV_K6));
     rv_preset = gx_selector_position(gx_in.knob[RV_K2], rv_preset);   /* 0..8, with hysteresis */
@@ -238,6 +261,8 @@ static void app_init(void)
     rvd_init(&rv_drl);
     rvd_init(&rv_drr);
     rve_init(&rv_eq);
+    rvr_init(&rv_rvb);
+    rv_send_cur = 0xFFFFFFFFu;
     rv_gain_cur = 0u;
     rv_lo_cur = rv_hi_cur = 0;
     rot_init(&rv_rot);
@@ -299,4 +324,5 @@ static void app_status(void)
     gx_putd("eq_low_db=", (uint32_t)(rv_lo_cur + 12));
     gx_putd("eq_high_db=", (uint32_t)(rv_hi_cur + 12));
     gx_putd("drive_gain=", rv_gain_cur);
+    gx_putd("reverb_send=", rv_send_cur);
 }

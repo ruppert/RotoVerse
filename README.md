@@ -4,8 +4,10 @@ Firmware for the M-VAVE Galaxia: overdrive, Leslie (rotary speaker), reverb and 
 The effects are ported from [OrganVave](https://github.com/ruppert/organvave).
 
 **Status:** stage 2 in progress. Done in the build: the controls, the bypass, the overdrive (K1, TUBE DRIVE; `tests/drive_host.c`),
-the Leslie (slow, fast and stop from HOLD; `tests/rot_host.c`), the equalizer (K5 bass, K6 treble; `tests/eq_host.c`), the LEDs and
-the output level. Still to port from OrganVave: reverb (K4). Not tested on hardware yet.
+the Leslie (slow, fast and stop from HOLD; `tests/rot_host.c`), the reverb (K4 send: OrganVave's ROOM in float, `app/rv_reverb.h`;
+`tests/reverb_host.c`), the equalizer (K5 bass, K6 treble; `tests/eq_host.c`), the LEDs and the output level. The overdrive and the
+equalizer run in float (`app/rv_dsp.h`, compared with OrganVave's integers in `tests/noise_host.c`): the integer versions made noise on
+a pedal input. Still to do: the nine presets, the web editor. Not tested on hardware yet.
 
 ## Controls
 
