@@ -80,15 +80,15 @@ static void app_audio(const int32_t *in, int32_t *out, uint32_t frames)
     }
     if (rv_dr_on) {
         for (i = 0; i < frames; i++) {
-            rv_xl[i] = in[2 * i] >> 10;
-            rv_xr[i] = (mono ? in[2 * i] : in[2 * i + 1]) >> 10;
+            rv_xl[i] = (in[2 * i] + 512) >> 10;                  /* rounded: a floor biases the noise to a DC */
+            rv_xr[i] = ((mono ? in[2 * i] : in[2 * i + 1]) + 512) >> 10;
         }
         dr_run_ex(&rv_drl, rv_xl, rv_el, frames);
         dr_run_ex(&rv_drr, rv_xr, rv_er, frames);
     } else {
         for (i = 0; i < frames; i++) {
-            rv_el[i] = in[2 * i] >> 8;
-            rv_er[i] = (mono ? in[2 * i] : in[2 * i + 1]) >> 8;
+            rv_el[i] = (in[2 * i] + 128) >> 8;
+            rv_er[i] = ((mono ? in[2 * i] : in[2 * i + 1]) + 128) >> 8;
         }
     }
     /* the Leslie: the mono sum (clamped to +-1.0, Q15) in, the stereo cabinet out (Q15), in blocks of RV_ROT_CTL.
