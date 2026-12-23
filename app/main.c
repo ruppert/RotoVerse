@@ -18,6 +18,7 @@
 #define GX_USB_PRODUCT "Galaxia"
 #include "gx_runtime.c"
 #include "eng_eq.h"                       /* the equaliser, from OrganVave (GPL-3.0-only) */
+#include "eng_drive.h"                    /* the overdrive, from OrganVave (GPL-3.0-only) */
 
 /* ---- control map ---- */
 #define RV_K1 GX_KNOB_LEFT_TOP            /* overdrive gain */
@@ -39,15 +40,20 @@ static volatile uint32_t rv_leslie = LESLIE_SLOW;
 static volatile uint32_t rv_master = 1024u;   /* Q10 gain from K3: 1024 = unity */
 static volatile uint32_t rv_preset;           /* 0..8, from K2 */
 
+/* the overdrive (dr_t per channel, OrganVave's engine): K1 gain, 0.1 .. 10.0; 0 is the bypass. TUBE DRIVE, output 0 dB */
+static dr_t rv_drl, rv_drr;
+static volatile uint8_t rv_dr_on;
 /* the equaliser (eq_t, OrganVave's engine): K5 bass (LOW shelf, 120 Hz), K6 treble (HIGH shelf, 4 kHz), -12..+12 dB */
 static eq_t rv_eq;
 static volatile uint8_t rv_eq_on;
 #define RV_FRAMES_MAX 128u
-static int32_t rv_el[RV_FRAMES_MAX], rv_er[RV_FRAMES_MAX];
+static int32_t rv_el[RV_FRAMES_MAX], rv_er[RV_FRAMES_MAX];   /* the chain's working buffers, Q15 */
+static int32_t rv_xl[RV_FRAMES_MAX], rv_xr[RV_FRAMES_MAX];   /* the drive's input, Q13 */
+#define RV_DR_TYPE_TUBE 2u                                    /* the patch byte of TUBE DRIVE (eng_drive.h) */
 
-/* ---- audio: the bypass, then the chain. Stage 2 so far: the equaliser, then the master ----
- * OrganVave's engines work in Q15 (1.0 = 32768, clamps near +-300000); the Galaxia's samples are 24-bit in an int32
- * (1.0 = 2^23), so the chain takes them >> 8 and returns them << 8. */
+/* ---- audio: the bypass, then the chain: overdrive, equaliser, master ----
+ * OrganVave's engines work in Q15 (1.0 = 32768) and the drive takes Q13 in; the Galaxia's samples are 24-bit in an int32
+ * (1.0 = 2^23): the chain takes them >> 10 into the drive (Q13) and >> 8 to bypass it (Q15), and returns them << 8. */
 static void app_audio(const int32_t *in, int32_t *out, uint32_t frames)
 {
     uint32_t i, g = rv_master, mono = gx_mono_input();
@@ -59,9 +65,18 @@ static void app_audio(const int32_t *in, int32_t *out, uint32_t frames)
         }
         return;
     }
-    for (i = 0; i < frames; i++) {
-        rv_el[i] = in[2 * i] >> 8;
-        rv_er[i] = (mono ? in[2 * i] : in[2 * i + 1]) >> 8;
+    if (rv_dr_on) {
+        for (i = 0; i < frames; i++) {
+            rv_xl[i] = in[2 * i] >> 10;
+            rv_xr[i] = (mono ? in[2 * i] : in[2 * i + 1]) >> 10;
+        }
+        dr_run_ex(&rv_drl, rv_xl, rv_el, frames);
+        dr_run_ex(&rv_drr, rv_xr, rv_er, frames);
+    } else {
+        for (i = 0; i < frames; i++) {
+            rv_el[i] = in[2 * i] >> 8;
+            rv_er[i] = (mono ? in[2 * i] : in[2 * i + 1]) >> 8;
+        }
     }
     if (rv_eq_on)
         eq_block(&rv_eq, rv_el, rv_er, frames);
@@ -87,6 +102,15 @@ static void rv_read_knobs(void)
 {
     uint32_t k3 = gx_in.knob[RV_K3];
     uint32_t low = rv_knob_db_byte(gx_in.knob[RV_K5]), high = rv_knob_db_byte(gx_in.knob[RV_K6]);
+    /* K1: 0 is the drive's bypass; 1..100 is the gain in tenths (0.1 .. 10.0) */
+    uint32_t gain = (uint32_t)gx_in.knob[RV_K1] * 100u / 1023u;
+    if (gain > 100u)
+        gain = 100u;
+    rv_dr_on = gain > 0u;
+    if (rv_dr_on) {
+        dr_user(&rv_drl, RV_DR_TYPE_TUBE, gain, 4u);      /* output 4 = 0 dB */
+        dr_user(&rv_drr, RV_DR_TYPE_TUBE, gain, 4u);
+    }
     rv_preset = gx_selector_position(gx_in.knob[RV_K2], rv_preset);   /* 0..8, with hysteresis */
     /* K3: 0..1023 maps to 0..2 (Q10): 1024 = unity; full scale is +6 dB */
     rv_master = k3 >= 1020u ? 2048u : (k3 * 2048u) / 1023u;
@@ -113,6 +137,8 @@ static void rv_leds(uint32_t now_ms)
 
 static void app_init(void)
 {
+    dr_init(&rv_drl);
+    dr_init(&rv_drr);
     eq_init(&rv_eq);
     rv_read_knobs();
     rv_leds(0);
@@ -164,4 +190,5 @@ static void app_status(void)
     gx_putd("preset=", rv_preset);
     gx_putd("master_q10=", rv_master);
     gx_putd("eq_on=", rv_eq_on);
+    gx_putd("drive_on=", rv_dr_on);
 }
