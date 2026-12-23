@@ -58,6 +58,10 @@ static int32_t rv_mono[RV_FRAMES_MAX], rv_ol[RV_FRAMES_MAX], rv_or[RV_FRAMES_MAX
 #define RV_ROT_CTL 32u                                        /* the Leslie's block: rot_block takes at most this many */
 /* the speeds in milli-hertz, from setBfree (horn 0.672 / 6.5 Hz, drum 0.600 / 5.955 Hz), as OrganVave's slow and fast */
 static uint32_t rv_applied = 99u;
+/* the quiet input (a peak under 8 of 32768) for 1500 blocks of 32 samples (1.1 s) empties the cabinet and the equaliser */
+#define RV_QUIET_PEAK 8
+#define RV_IDLE_SAMPLES (1500u * 32u)
+static uint32_t rv_quiet;
 
 /* ---- audio: the bypass, then the chain: overdrive, equaliser, master ----
  * OrganVave's engines work in Q15 (1.0 = 32768) and the drive takes Q13 in; the Galaxia's samples are 24-bit in an int32
@@ -86,10 +90,28 @@ static void app_audio(const int32_t *in, int32_t *out, uint32_t frames)
             rv_er[i] = (mono ? in[2 * i] : in[2 * i + 1]) >> 8;
         }
     }
-    /* the Leslie: the mono sum (clamped to +-1.0, Q15) in, the stereo cabinet out (Q15), in blocks of RV_ROT_CTL */
-    for (i = 0; i < frames; i++) {
-        int32_t m = (rv_el[i] + rv_er[i]) >> 1;
-        rv_mono[i] = m > 32767 ? 32767 : m < -32768 ? -32768 : m;
+    /* the Leslie: the mono sum (clamped to +-1.0, Q15) in, the stereo cabinet out (Q15), in blocks of RV_ROT_CTL.
+     * Quiet input for about 1.1 s empties the cabinet and the equaliser (OrganVave's ROT_IDLE_BLOCKS): the rounding of a
+     * recursive filter this low leaves a faint tone running after the sound, which is the constant background noise */
+    {
+        int32_t pk = 0;
+        for (i = 0; i < frames; i++) {
+            int32_t m = (rv_el[i] + rv_er[i]) >> 1;
+            rv_mono[i] = m > 32767 ? 32767 : m < -32768 ? -32768 : m;
+            if (rv_mono[i] > pk)
+                pk = rv_mono[i];
+            else if (-rv_mono[i] > pk)
+                pk = -rv_mono[i];
+        }
+        if (pk >= RV_QUIET_PEAK) {
+            rv_quiet = 0u;
+        } else if (rv_quiet < RV_IDLE_SAMPLES) {
+            rv_quiet += frames;
+            if (rv_quiet >= RV_IDLE_SAMPLES) {
+                rot_flush(&rv_rot);
+                eq_clear(&rv_eq);
+            }
+        }
     }
     for (i = 0; i < frames; i += RV_ROT_CTL) {
         uint32_t n = frames - i < RV_ROT_CTL ? frames - i : RV_ROT_CTL;
