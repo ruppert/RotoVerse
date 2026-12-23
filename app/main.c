@@ -243,17 +243,28 @@ static void rv_leds(uint32_t now_ms)
 
 /* the Leslie's targets for the state: slow and fast set the horn and drum speeds, stop sets both to zero (the rotors ramp
  * down, as setBfree's ramp does). Called from app_poll: only when the state changes */
+/* the stop: both rotors brake with a 0.45 s constant (the ramp is exponential, and it ends at a dead zone of 81 phase units:
+ * from the fast speed the horn halts in about 4 s, from slow in about 3 s). Fast and slow keep the rotors' own constants
+ * (horn 3.0 s, drum 1.371 s, from setBfree) for changes between them */
+#define RV_STOP_US 450000u
 static void rv_leslie_apply(void)
 {
     if (rv_applied == rv_leslie)
         return;
     rv_applied = rv_leslie;
-    if (rv_leslie == LESLIE_FAST)
+    if (rv_leslie == LESLIE_FAST) {
+        rv_rot.k_hd = rot_k(3000000u);
+        rv_rot.k_dd = rot_k(1371000u);
         rot_target(&rv_rot, rot_inc(6500u), rot_inc(5955u));
-    else if (rv_leslie == LESLIE_SLOW)
+    } else if (rv_leslie == LESLIE_SLOW) {
+        rv_rot.k_hd = rot_k(3000000u);
+        rv_rot.k_dd = rot_k(1371000u);
         rot_target(&rv_rot, rot_inc(672u), rot_inc(600u));
-    else
+    } else {
+        rv_rot.k_hd = rot_k(RV_STOP_US);
+        rv_rot.k_dd = rot_k(RV_STOP_US);
         rot_target(&rv_rot, 0u, 0u);
+    }
 }
 
 static void app_init(void)

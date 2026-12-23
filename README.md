@@ -20,7 +20,7 @@ a pedal input. Still to do: the nine presets, the web editor. Not tested on hard
 | K5 (lower middle) | bass (equalizer, -12..+12 dB) |
 | K6 (lower right) | treble (equalizer, -12..+12 dB) |
 | ON/OFF (left footswitch) | bypass of the whole pedal |
-| HOLD (right footswitch) | tap: slow / fast; hold 2 s: Leslie stop (the rotors slow down over about 20 s); a tap from stop goes to slow |
+| HOLD (right footswitch) | tap: slow / fast; hold 2 s: Leslie stop (the rotors halt in about 4 s from fast, 3 s from slow); a tap from stop goes to slow |
 
 LEDs: red on = effects on. Green on = Leslie fast; off = slow; two quick blinks and a 1 s pause = stop.
 
