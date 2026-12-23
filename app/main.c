@@ -78,7 +78,11 @@ static void app_audio(const int32_t *in, int32_t *out, uint32_t frames)
         }
         return;
     }
+#ifdef RV_NO_DRIVE
+    if (0) {
+#else
     if (rv_dr_on) {
+#endif
         for (i = 0; i < frames; i++) {
             rv_xl[i] = (in[2 * i] + 512) >> 10;                  /* rounded: a floor biases the noise to a DC */
             rv_xr[i] = ((mono ? in[2 * i] : in[2 * i + 1]) + 512) >> 10;
@@ -121,16 +125,22 @@ static void app_audio(const int32_t *in, int32_t *out, uint32_t frames)
             }
         }
     }
+#ifndef RV_NO_LESLIE
     for (i = 0; i < frames; i += RV_ROT_CTL) {
         uint32_t n = frames - i < RV_ROT_CTL ? frames - i : RV_ROT_CTL;
         rot_block(&rv_rot, rv_mono + i, rv_ol + i, rv_or + i, n);
     }
+#else
+    for (i = 0; i < frames; i++) { rv_ol[i] = rv_mono[i]; rv_or[i] = rv_mono[i]; }   /* test build: the Leslie off */
+#endif
     for (i = 0; i < frames; i++) {
         rv_el[i] = rv_ol[i];
         rv_er[i] = rv_or[i];
     }
+#ifndef RV_NO_EQ
     if (rv_eq_on)
         eq_block(&rv_eq, rv_el, rv_er, frames);
+#endif
     for (i = 0; i < frames; i++) {
         int32_t l = rv_el[i] * 256, r = rv_er[i] * 256;      /* back to 24 bits */
         l = l > 8388607 ? 8388607 : l < -8388608 ? -8388608 : l;

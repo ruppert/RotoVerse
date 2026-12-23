@@ -16,6 +16,9 @@ cp -R "$ROOT/sdk" "$T"
 rm -rf "$T/build" "$T/.git"
 mkdir -p "$T/examples/rotoverse"
 cp "$ROOT/app/"*.c "$T/examples/rotoverse/"
+# test variants: RV_DEFINE=RV_NO_LESLIE (or RV_NO_DRIVE, RV_NO_EQ) and RV_VARIANT=<name> for the output name
+if [ -n "$RV_DEFINE" ]; then sed -i "1i #define $RV_DEFINE 1" "$T/examples/rotoverse/main.c"; fi
+VAR="${RV_VARIANT:-}"
 cp "$ROOT/app/"*.h "$T/examples/rotoverse/" 2>/dev/null || true
 
 # The packer's constants: uboot.boot and cfg_tool.bin from the JieLi SDK (the SDK checks their hashes)
@@ -26,5 +29,6 @@ JIELI_TOOLCHAIN="$TC" sh "$T/build.sh" rotoverse
 
 mkdir -p "$ROOT/build/rotoverse"
 cp "$T/build/rotoverse/rotoverse.bin" "$ROOT/build/rotoverse/"
-python3 -I "$T/tools/gx_pkg.py" package "$T/build/rotoverse/rotoverse.bin" "$ROOT/build/RotoVerse.fwsc"
-ls -l "$ROOT/build/RotoVerse.fwsc"
+OUT="$ROOT/build/RotoVerse${VAR:+-$VAR}.fwsc"
+python3 -I "$T/tools/gx_pkg.py" package "$T/build/rotoverse/rotoverse.bin" "$OUT"
+ls -l "$OUT"
