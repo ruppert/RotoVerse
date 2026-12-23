@@ -11,6 +11,11 @@ a pedal input. The nine presets (K2) are in RAM with placeholder values in `app/
 included, and ON/OFF and the Leslie's state. A knob keeps a loaded value until it is moved past it (pickup). Still to do: saving the
 presets in flash, the web editor. Not tested on hardware yet.
 
+**Saving the presets:** the console command `presave` writes all nine presets to the flash (two 4 KiB sectors at 0xF4000 and 0xF5000,
+A/B with a commit record, `app/rv_store.h`; `tests/store_host.c` cuts the power at every step of a save). The audio stalls for the
+erase, about 40 ms, so the save is only on request. At power-up the saved bank is loaded; without one, the factory presets are used.
+A change of preset keeps the edits of the preset being left in RAM until `presave`.
+
 ## Controls
 
 | Control | Function |

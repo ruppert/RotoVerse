@@ -19,6 +19,42 @@
 #include "gx_runtime.c"
 #include "rv_dsp.h"                       /* the overdrive and the equaliser, OrganVave's in float (see the file) */
 #include "rv_reverb.h"                    /* the reverb, OrganVave's ROOM in float (see the file) */
+
+#include "rv_store.h"                    /* the presets' store on the flash (its own range, see the file) */
+
+/* ---- the presets' flash store (rv_store.h): the runtime's flash functions, each call inside the store's range ---- */
+static int rvs_read(uint32_t off, void *dst, uint32_t n)
+{
+    uint8_t *d = dst;
+    while (n) {
+        uint32_t k = n > 256u ? 256u : n, f = irq_save();
+        int rc = FL_FAR(fl_read_ram)(off, d, k);
+        irq_restore(f);
+        if (rc)
+            return rc;
+        off += k;
+        d += k;
+        n -= k;
+    }
+    return 0;
+}
+static int rvs_erase(uint32_t off)              /* IRQs off for the erase (tens of ms): the audio stalls, once per save */
+{
+    uint32_t took = 0, f;
+    int rc;
+    if (!rvs_inside(off, RVS_SECTOR))
+        return -8;
+    f = irq_save();
+    rc = FL_FAR(fl_erase4k_ram)(off, &took);
+    irq_restore(f);
+    return rc;
+}
+static int rvs_prog(uint32_t off, const void *src, uint32_t n)
+{
+    if (!rvs_inside(off, n))
+        return -8;
+    return fl_write(off, (const uint8_t *)src, n);
+}
 #define ROT_RAM                           /* the main displacement table in SRAM (rot_load_tables) */
 #include "eng_rotary.h"                   /* the Leslie, from OrganVave (GPL-3.0-only) */
 
@@ -70,6 +106,12 @@ static const rv_preset_t rv_factory[RV_NPRESET] = {
     {1, LESLIE_SLOW, { 400, 700, 350, 512, 512}, 127, 127, 672, 6500, 600, 5955},
 };
 static rv_preset_t rv_pr[RV_NPRESET];        /* the presets in RAM */
+static uint8_t rv_rsize, rv_rtone;           /* the reverb's SIZE and TONE in use */
+/* the bank as bytes: a version, then per preset 22 bytes (on, leslie, five knobs as 16-bit, size, tone, four speeds as 16-bit) */
+#define RV_BANK_VER 1u
+#define RV_PRE_BYTES 22u
+#define RV_BANK_LEN (1u + RV_NPRESET * RV_PRE_BYTES)
+static uint8_t rv_bank[RV_BANK_LEN];
 static uint16_t rv_spd[4];                    /* the current preset's Leslie speeds: horn slow, horn fast, drum slow, drum fast */
 static uint32_t rv_kv[RV_SLOTS];              /* the knobs' values in use, 0..1023 */
 static uint8_t rv_kpick[RV_SLOTS];            /* 1: a loaded value holds until its knob passes it */
@@ -242,6 +284,62 @@ static int32_t rv_knob_db(uint32_t k)
     return db < -12 ? -12 : db > 12 ? 12 : db;
 }
 
+static void rv_put16(uint8_t *b, uint32_t v) { b[0] = (uint8_t)v; b[1] = (uint8_t)(v >> 8); }
+static uint32_t rv_get16(const uint8_t *b) { return (uint32_t)b[0] | (uint32_t)b[1] << 8; }
+
+static void rv_pack(uint8_t *b)
+{
+    uint32_t p, s;
+    b[0] = RV_BANK_VER;
+    for (p = 0; p < RV_NPRESET; p++) {
+        const rv_preset_t *q = &rv_pr[p];
+        uint8_t *d = b + 1u + p * RV_PRE_BYTES;
+        d[0] = q->on;
+        d[1] = q->leslie;
+        for (s = 0; s < 5u; s++)
+            rv_put16(d + 2u + 2u * s, q->k[s]);
+        d[12] = q->rsize;
+        d[13] = q->rtone;
+        rv_put16(d + 14, q->horn_slow);
+        rv_put16(d + 16, q->horn_fast);
+        rv_put16(d + 18, q->drum_slow);
+        rv_put16(d + 20, q->drum_fast);
+    }
+}
+
+/* the bank as stored: 0 when it is a bank of this version with values in range (anything else keeps the factory presets) */
+static int rv_unpack(const uint8_t *b, uint32_t n)
+{
+    uint32_t p, s;
+    if (n != RV_BANK_LEN || b[0] != RV_BANK_VER)
+        return -1;
+    for (p = 0; p < RV_NPRESET; p++) {
+        const uint8_t *d = b + 1u + p * RV_PRE_BYTES;
+        rv_preset_t *q = &rv_pr[p];
+        if (d[0] > 1u || d[1] > LESLIE_STOP)
+            return -1;
+        q->on = d[0];
+        q->leslie = d[1];
+        for (s = 0; s < 5u; s++) {
+            if (rv_get16(d + 2u + 2u * s) > 1023u)
+                return -1;
+            q->k[s] = (uint16_t)rv_get16(d + 2u + 2u * s);
+        }
+        if (d[12] > 127u || d[13] > 127u)
+            return -1;
+        q->rsize = d[12];
+        q->rtone = d[13];
+        q->horn_slow = (uint16_t)rv_get16(d + 14);
+        q->horn_fast = (uint16_t)rv_get16(d + 16);
+        q->drum_slow = (uint16_t)rv_get16(d + 18);
+        q->drum_fast = (uint16_t)rv_get16(d + 20);
+        if (q->horn_slow < 1u || q->horn_fast < 1u || q->drum_slow < 1u || q->drum_fast < 1u ||
+            q->horn_slow > 10000u || q->horn_fast > 10000u || q->drum_slow > 10000u || q->drum_fast > 10000u)
+            return -1;
+    }
+    return 0;
+}
+
 /* a knob's value in use: it follows the knob, except that a value loaded by a preset holds until the knob passes it */
 static uint32_t rv_slot(uint32_t s)
 {
@@ -254,6 +352,23 @@ static uint32_t rv_slot(uint32_t s)
     }
     rv_kv[s] = raw;
     return raw;
+}
+
+/* the live settings are the current preset's (in RAM: a change of preset keeps them, the flash takes them on "presave") */
+static void rv_capture(uint32_t p)
+{
+    rv_preset_t *q = &rv_pr[p];
+    uint32_t s;
+    q->on = (uint8_t)(rv_on ? 1u : 0u);
+    q->leslie = (uint8_t)rv_leslie;
+    for (s = 0; s < RV_SLOTS; s++)
+        q->k[s] = (uint16_t)rv_kv[s];
+    q->rsize = rv_rsize;
+    q->rtone = rv_rtone;
+    q->horn_slow = rv_spd[0];
+    q->horn_fast = rv_spd[1];
+    q->drum_slow = rv_spd[2];
+    q->drum_fast = rv_spd[3];
 }
 
 /* a preset is loaded: all its settings; every knob holds its value until it is moved past it */
@@ -272,6 +387,8 @@ static void rv_load(uint32_t p)
     rv_spd[1] = q->horn_fast;
     rv_spd[2] = q->drum_slow;
     rv_spd[3] = q->drum_fast;
+    rv_rsize = q->rsize;
+    rv_rtone = q->rtone;
     rvr_params(&rv_rvb, q->rsize, q->rtone);
     rv_applied = 99u;
 }
@@ -289,8 +406,12 @@ static void rv_read_knobs(void)
     rv_hi_req = rv_knob_db(k6);
     /* K3: 0..1023 maps to 0..2 (Q10): 1024 = unity; full scale is +6 dB */
     rv_master = k3 >= 1020u ? 2048u : (k3 * 2048u) / 1023u;
-    if (rv_preset == 0xFFu || p != rv_preset)
+    if (rv_preset == 0xFFu)
+        rv_load(p);                               /* the first read: the K2 position's preset */
+    else if (p != rv_preset) {
+        rv_capture(rv_preset);                    /* the edits of the preset being left are kept in RAM */
         rv_load(p);                               /* the K2 position: its preset's settings */
+    }
 }
 
 static void rv_leds(uint32_t now_ms)
@@ -346,6 +467,12 @@ static void app_init(void)
         uint32_t p;
         for (p = 0; p < RV_NPRESET; p++)
             rv_pr[p] = rv_factory[p];
+        {                                        /* the saved bank, if the flash has a valid one */
+            int n = rvs_load(rv_bank, RV_BANK_LEN);
+            if (n == (int)RV_BANK_LEN && rv_unpack(rv_bank, RV_BANK_LEN) != 0)
+                for (p = 0; p < RV_NPRESET; p++)
+                    rv_pr[p] = rv_factory[p];
+        }
     }
     rv_send_cur = 0xFFFFFFFFu;
     rv_gain_cur = 0u;
@@ -394,9 +521,17 @@ static void app_poll(uint32_t now_ms)
     rv_leds(now_ms);
 }
 
+/* the console: "presave" writes the presets to the flash (about 40 ms with the audio stalled: an explicit save only) */
 static int app_command(const char *line, uint32_t n)
 {
-    (void)line; (void)n;
+    if (n == 7u && line[0] == 'p' && line[1] == 'r' && line[2] == 'e' && line[3] == 's' && line[4] == 'a' && line[5] == 'v' && line[6] == 'e') {
+        int rc;
+        rv_capture(rv_preset);
+        rv_pack(rv_bank);
+        rc = rvs_save(rv_bank, RV_BANK_LEN);
+        gx_putd("presave=", (uint32_t)(rc < 0 ? -rc : 0));
+        return 1;
+    }
     return 0;
 }
 
