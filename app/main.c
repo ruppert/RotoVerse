@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * RotoVerse: overdrive + Leslie + reverb + equalizer for the M-VAVE Galaxia.
  *
- * Stage 2 so far: controls, bypass, Leslie state machine, LEDs, output level and the equalizer.
- * Not ported yet: overdrive, the Leslie (the state is kept, no audio effect yet) and reverb.
+ * Stage 2 so far: controls, bypass, overdrive, Leslie (slow, fast, stop), equalizer, LEDs and output level.
+ * Not ported yet: reverb (K4).
  *
  * Knobs (names from the owner's mapping):
  *   K1 overdrive gain          K2 preset selector (9 positions)   K3 master output
@@ -19,6 +19,8 @@
 #include "gx_runtime.c"
 #include "eng_eq.h"                       /* the equaliser, from OrganVave (GPL-3.0-only) */
 #include "eng_drive.h"                    /* the overdrive, from OrganVave (GPL-3.0-only) */
+#define ROT_RAM                           /* the main displacement table in SRAM (rot_load_tables) */
+#include "eng_rotary.h"                   /* the Leslie, from OrganVave (GPL-3.0-only) */
 
 /* ---- control map ---- */
 #define RV_K1 GX_KNOB_LEFT_TOP            /* overdrive gain */
@@ -50,6 +52,12 @@ static volatile uint8_t rv_eq_on;
 static int32_t rv_el[RV_FRAMES_MAX], rv_er[RV_FRAMES_MAX];   /* the chain's working buffers, Q15 */
 static int32_t rv_xl[RV_FRAMES_MAX], rv_xr[RV_FRAMES_MAX];   /* the drive's input, Q13 */
 #define RV_DR_TYPE_TUBE 2u                                    /* the patch byte of TUBE DRIVE (eng_drive.h) */
+/* the Leslie (rot_t, OrganVave's engine): a mono sum in, stereo out. Always on; HOLD sets its speed (see rv_leslie_apply) */
+static rot_t rv_rot;
+static int32_t rv_mono[RV_FRAMES_MAX], rv_ol[RV_FRAMES_MAX], rv_or[RV_FRAMES_MAX];
+#define RV_ROT_CTL 32u                                        /* the Leslie's block: rot_block takes at most this many */
+/* the speeds in milli-hertz, from setBfree (horn 0.672 / 6.5 Hz, drum 0.600 / 5.955 Hz), as OrganVave's slow and fast */
+static uint32_t rv_applied = 99u;
 
 /* ---- audio: the bypass, then the chain: overdrive, equaliser, master ----
  * OrganVave's engines work in Q15 (1.0 = 32768) and the drive takes Q13 in; the Galaxia's samples are 24-bit in an int32
@@ -77,6 +85,19 @@ static void app_audio(const int32_t *in, int32_t *out, uint32_t frames)
             rv_el[i] = in[2 * i] >> 8;
             rv_er[i] = (mono ? in[2 * i] : in[2 * i + 1]) >> 8;
         }
+    }
+    /* the Leslie: the mono sum (clamped to +-1.0, Q15) in, the stereo cabinet out (Q15), in blocks of RV_ROT_CTL */
+    for (i = 0; i < frames; i++) {
+        int32_t m = (rv_el[i] + rv_er[i]) >> 1;
+        rv_mono[i] = m > 32767 ? 32767 : m < -32768 ? -32768 : m;
+    }
+    for (i = 0; i < frames; i += RV_ROT_CTL) {
+        uint32_t n = frames - i < RV_ROT_CTL ? frames - i : RV_ROT_CTL;
+        rot_block(&rv_rot, rv_mono + i, rv_ol + i, rv_or + i, n);
+    }
+    for (i = 0; i < frames; i++) {
+        rv_el[i] = rv_ol[i];
+        rv_er[i] = rv_or[i];
     }
     if (rv_eq_on)
         eq_block(&rv_eq, rv_el, rv_er, frames);
@@ -135,12 +156,33 @@ static void rv_leds(uint32_t now_ms)
     gx_led(1, green);
 }
 
+/* the Leslie's targets for the state: slow and fast set the horn and drum speeds, stop sets both to zero (the rotors ramp
+ * down, as setBfree's ramp does). Called from app_poll: only when the state changes */
+static void rv_leslie_apply(void)
+{
+    if (rv_applied == rv_leslie)
+        return;
+    rv_applied = rv_leslie;
+    if (rv_leslie == LESLIE_FAST)
+        rot_target(&rv_rot, rot_inc(6500u), rot_inc(5955u));
+    else if (rv_leslie == LESLIE_SLOW)
+        rot_target(&rv_rot, rot_inc(672u), rot_inc(600u));
+    else
+        rot_target(&rv_rot, 0u, 0u);
+}
+
 static void app_init(void)
 {
     dr_init(&rv_drl);
     dr_init(&rv_drr);
     eq_init(&rv_eq);
+    rot_init(&rv_rot);
+    rot_load_tables();
+    rot_mic(&rv_rot, 180u);                 /* the mics face the horn's two sides (OrganVave's default) */
+    rot_mic_dist(&rv_rot, 0u);              /* NORMAL distance */
+    rv_applied = 99u;
     rv_read_knobs();
+    rv_leslie_apply();
     rv_leds(0);
 }
 
@@ -174,6 +216,7 @@ static void app_poll(uint32_t now_ms)
     }
     prev_sw = sw;
 
+    rv_leslie_apply();
     rv_leds(now_ms);
 }
 

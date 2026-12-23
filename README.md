@@ -3,9 +3,9 @@
 Firmware for the M-VAVE Galaxia: overdrive, Leslie (rotary speaker), reverb and equalizer, in that chain, with nine presets.
 The effects are ported from [OrganVave](https://github.com/ruppert/organvave).
 
-**Status:** stage 2 in progress. Done in the build: the controls, the bypass, the Leslie slow / fast / stop state, the LEDs,
-the output level, the overdrive (K1, TUBE DRIVE; `tests/drive_host.c`), and the equalizer (K5 bass, K6 treble; `tests/eq_host.c`).
-Still to port from OrganVave: Leslie (the audio effect; the state exists) and reverb (K4). Not tested on hardware yet.
+**Status:** stage 2 in progress. Done in the build: the controls, the bypass, the overdrive (K1, TUBE DRIVE; `tests/drive_host.c`),
+the Leslie (slow, fast and stop from HOLD; `tests/rot_host.c`), the equalizer (K5 bass, K6 treble; `tests/eq_host.c`), the LEDs and
+the output level. Still to port from OrganVave: reverb (K4). Not tested on hardware yet.
 
 ## Controls
 
@@ -18,7 +18,7 @@ Still to port from OrganVave: Leslie (the audio effect; the state exists) and re
 | K5 (lower middle) | bass (equalizer, -12..+12 dB) |
 | K6 (lower right) | treble (equalizer, -12..+12 dB) |
 | ON/OFF (left footswitch) | bypass of the whole pedal |
-| HOLD (right footswitch) | tap: slow / fast; hold 2 s: Leslie stop; a tap from stop goes to slow |
+| HOLD (right footswitch) | tap: slow / fast; hold 2 s: Leslie stop (the rotors slow down over about 20 s); a tap from stop goes to slow |
 
 LEDs: red on = effects on. Green on = Leslie fast; off = slow; two quick blinks and a 1 s pause = stop.
 
