@@ -17,7 +17,7 @@ rm -rf "$T/build" "$T/.git"
 mkdir -p "$T/examples/rotoverse"
 cp "$ROOT/app/"*.c "$T/examples/rotoverse/"
 # test variants: RV_DEFINE=RV_NO_LESLIE (or RV_NO_DRIVE, RV_NO_EQ) and RV_VARIANT=<name> for the output name
-if [ -n "$RV_DEFINE" ]; then sed -i "1i #define $RV_DEFINE 1" "$T/examples/rotoverse/main.c"; fi
+for d in $RV_DEFINE; do sed -i "1i #define $d 1" "$T/examples/rotoverse/main.c"; done
 VAR="${RV_VARIANT:-}"
 cp "$ROOT/app/"*.h "$T/examples/rotoverse/" 2>/dev/null || true
 
