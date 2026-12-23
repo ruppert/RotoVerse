@@ -15,7 +15,7 @@
  *   green on = Leslie fast; off = slow; 2 quick blinks and a 1 s pause = stop
  *
  * Built on GalaxiaSDK (MPL-2.0, Hugelton / David Hilowitz): see sdk/ and CREDITS.md. */
-#define GX_USB_PRODUCT "RotoVerse"
+#define GX_USB_PRODUCT "Galaxia"
 #include "gx_runtime.c"
 #include "eng_eq.h"                       /* the equaliser, from OrganVave (GPL-3.0-only) */
 
